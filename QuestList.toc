@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: QuestList
-## Notes: Список всех заданий по зонам вместо стандартного трекера: скрыть, порядок, только текущая зона. /questlist
+## Notes: Список всех заданий по зонам вместо стандартного трекера: вкладки, избранное, фокус, свой порядок. /questlist
 ## Author: MinakovVladimir
-## Version: 1.0
+## Version: 1.1
 ## SavedVariablesPerCharacter: QuestListDB
 
 QuestList.lua

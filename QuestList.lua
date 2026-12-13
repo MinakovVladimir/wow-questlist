@@ -1,20 +1,25 @@
 -- QuestList: свой список заданий вместо стандартного трекера (WoW Forever).
--- Показывает все взятые задания по зонам (без лимита отслеживания), кроме скрытых.
---   Квест: ЛКМ — открыть в журнале, крестик — скрыть из списка, ПКМ — меню
---          (скрыть, выше/ниже, поделиться, отказаться — с подтверждением игры).
---   Зона:  ЛКМ — свернуть/развернуть, ПКМ — меню (скрыть зону, выше/ниже).
---   Шапка: «Все» — показать всё, «Зона» — только текущая зона, «Скрыть» — скрыть всё, «–» — свернуть.
---   «Скрытые (N)» внизу — список скрытых, ЛКМ по квесту — вернуть.
--- Длинный список — прокрутка колесом, размер — Ctrl+колесо или /questlist size 120. Перетащить — Shift + ЛКМ. Включить/выключить (вернуть стандартный трекер) — /questlist.
+-- Вкладки (фильтры, переключение ничего не стирает):
+--   «Все» — все задания: сверху закреплённые, дальше зоны, ниже разделы журнала не по зонам
+--           (Изготовление, профессии, класс, праздники). Задание стоит везде, куда относится.
+--   «Зона» — задания одной зоны; галочка на кнопке (по умолчанию) — зона, где игрок сейчас, иначе —
+--           зона на момент нажатия. «Прочее» — разделы не по зонам (ПКМ — один раздел).
+--   «Избранное» — свой список: закрепить (видно сверху на всех вкладках) или убрать.
+--   «Остальные» внизу (кроме «Все») — что не попало во вкладку; звёздочка — в избранное.
+--   Квест: ЛКМ — открыть в журнале, ПКМ — меню, значок слева — концентрация, динамик — CatQuest.
+--   Группа: ЛКМ — свернуть, ПКМ — выше/ниже. ПКМ по шапке — настройки.
+-- Прокрутка — колесо, размер — Ctrl+колесо или /questlist size 120. Перетащить — Shift + ЛКМ.
+-- Включить/выключить (вернуть стандартный трекер) — /questlist.
 
 local function msg(text) DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99QuestList:|r " .. text) end
-local W, PAD, HEAD, LINE_GAP = 300, 6, 22, 1
+local W, PAD, HEAD, TOOL_Y, LINE_GAP = 300, 6, 44, 20, 1 -- шапка: заголовок + строка кнопок
 local CQ = _G.C_QuestLog or {}
 
 local f, menu, content
 local scrollTo, placeTop, setScale
 local lines, used = {}, 0
-local lastZones = {}
+local allQuests = {}  -- последний сбор: все задания журнала
+local allKeys = {}    -- ключи групп вкладки «Все» (для «Свернуть все»)
 local expandTries = 0
 
 local function db()
@@ -24,11 +29,20 @@ local function db()
     QuestListDB = old and old.quests or {}
   end
   local d = QuestListDB
-  d.hidden = d.hidden or {}
+  if (d.v or 1) < 2 then
+    -- 1.x -> 2: скрытие убрано (вкладки — фильтры); закреплённые -> избранное + закреплено
+    local pinned = d.pinned or {}
+    d.fav, d.pinned = {}, {}
+    for id in pairs(pinned) do d.fav[id], d.pinned[id] = true, true end
+    d.hidden, d.showHidden, d.zoneMode, d.zoneAuto, d.tab, d.minimized = nil, nil, nil, nil, nil, nil
+    d.v = 2
+  end
+  d.fav = d.fav or {}
+  d.pinned = d.pinned or {}
   d.collapsed = d.collapsed or {}
   d.zoneSeq = d.zoneSeq or {}
   d.questSeq = d.questSeq or {}
-  d.pinned = d.pinned or {}
+  d.tab = d.tab or "all"
   return d
 end
 
@@ -140,7 +154,7 @@ local function scan()
         end
       elseif id then
         if not zone then
-          zone = { name = "Прочее", quests = {} }
+          zone = { name = "Без заголовка", quests = {} }
           byName[zone.name], zones[#zones + 1] = zone, zone
         end
         zone.quests[#zone.quests + 1] = {
@@ -195,23 +209,42 @@ local function questTargets()
   return targets
 end
 
--- Перегруппировать: разделы — как в журнале; задания зон — по метке на карте (нет метки — зона выдачи)
-local function regroup(zones)
+-- «Прочее» — заголовки журнала, которые точно не место: навыки персонажа (профессии, «Рыбная ловля»),
+-- классы, праздники, «Изготовление» (Forever). Всё остальное — зона, в том числе подземелья
+-- и поля боя, которых нет на карте мира.
+local OTHER_HEADERS = {
+  ["Изготовление"] = true, ["Праздники"] = true, ["Праздник"] = true, ["Сезонные"] = true,
+  ["Лунный фестиваль"] = true, ["Зимний Покров"] = true, ["Огненный солнцеворот"] = true,
+  ["Тыквовин"] = true, ["Любовная лихорадка"] = true, ["Детская неделя"] = true, ["Сад чудес"] = true,
+  ["Хмельной фестиваль"] = true, ["Ярмарка Новолуния"] = true,
+}
+local function isOther(name)
+  if OTHER_HEADERS[name] then return true end
+  for _, names in ipairs({ _G.LOCALIZED_CLASS_NAMES_MALE or {}, _G.LOCALIZED_CLASS_NAMES_FEMALE or {} }) do
+    for _, n in pairs(names) do if n == name then return true end end
+  end
+  if _G.GetNumSkillLines and _G.GetSkillLineInfo then
+    for i = 1, _G.GetNumSkillLines() do
+      local skill, isHeader = _G.GetSkillLineInfo(i)
+      if skill == name and not isHeader then return true end
+    end
+  end
+  return false
+end
+
+-- Плоский список заданий: q.place — зона (метка на карте, нет метки — зона выдачи; у разделов без
+-- метки — нет), q.section — раздел «Прочего» из журнала, q.zone — подпись (зона или раздел)
+local function collect(headers)
   local names = loadMaps()
-  local useMaps = next(names) ~= nil
-  local tg = (useMaps and not db().byGiver) and questTargets() or {}
-  local out, byName = {}, {}
-  for _, z in ipairs(zones) do
-    local cat = useMaps and not names[z.name] or false
+  local tg = (next(names) and not db().byGiver) and questTargets() or {}
+  local out = {}
+  for _, z in ipairs(headers) do
+    local cat = not names[z.name] and isOther(z.name) -- на карте — точно зона
     for _, q in ipairs(z.quests) do
-      local where = (not cat and tg[q.id]) or z.name
-      q.zone = where
-      local b = byName[where]
-      if not b then
-        b = { name = where, quests = {}, cat = cat }
-        byName[where], out[#out + 1] = b, b
-      end
-      b.quests[#b.quests + 1] = q
+      q.section = cat and z.name or nil
+      q.place = tg[q.id] or (not cat and z.name) or nil
+      q.zone = q.place or q.section
+      out[#out + 1] = q
     end
   end
   return out
@@ -242,26 +275,6 @@ local function move(seq, siblings, key, dir)
       return
     end
   end
-end
-
-local function visibleIds(zoneName)
-  local out = {}
-  for _, z in ipairs(lastZones) do
-    if z.name == zoneName then
-      for _, q in ipairs(z.quests) do
-        if not db().hidden[q.id] and not db().pinned[q.id] then out[#out + 1] = q.id end
-      end
-    end
-  end
-  return out
-end
-
-local function visibleZones()
-  local out = {}
-  for _, z in ipairs(lastZones) do
-    if #visibleIds(z.name) > 0 then out[#out + 1] = z.name end
-  end
-  return out
 end
 
 -------------------------------------------------------------------------------
@@ -318,27 +331,23 @@ local function showMenu(items)
   menu:Show()
 end
 
--- соседи для «выше/ниже»: закреплённые — между собой, остальные — в своей зоне
-local function siblings(q)
-  local d = db()
-  if not d.pinned[q.id] then return visibleIds(q.zone) end
-  local ids = {}
-  for _, z in ipairs(lastZones) do for _, x in ipairs(z.quests) do if d.pinned[x.id] then ids[#ids + 1] = x.id end end end
-  table.sort(ids, function(a, b) return seqIndex(d.questSeq, a) < seqIndex(d.questSeq, b) end)
-  return ids
-end
 
-local function questMenu(q)
+-- sib — задания группы в показанном порядке (для «выше/ниже»)
+local function questMenu(q, sib)
   local d = db()
   local items = {
-    { d.pinned[q.id] and "Открепить" or "Закрепить (видно всегда, при любой зоне)", function()
-      d.pinned[q.id] = not d.pinned[q.id] or nil
+    { d.fav[q.id] and "Убрать из избранного" or "В избранное", function()
+      if d.fav[q.id] then d.fav[q.id], d.pinned[q.id] = nil, nil else d.fav[q.id] = true end
     end, color = { 0.4, 0.8, 1 } },
-    { "Скрыть из списка", function() d.hidden[q.id] = true; d.pinned[q.id] = nil end },
-    { "Выше", function() move(d.questSeq, siblings(q), q.id, -1) end },
-    { "Ниже", function() move(d.questSeq, siblings(q), q.id, 1) end },
-    { "Открыть в журнале", function() openQuest(q.id) end },
+    { d.pinned[q.id] and "Открепить" or "Закрепить (сверху на всех вкладках)", function()
+      if d.pinned[q.id] then d.pinned[q.id] = nil else d.pinned[q.id], d.fav[q.id] = true, true end
+    end, color = { 0.4, 0.8, 1 } },
   }
+  if sib then
+    items[#items + 1] = { "Выше", function() move(d.questSeq, sib, q.id, -1) end }
+    items[#items + 1] = { "Ниже", function() move(d.questSeq, sib, q.id, 1) end }
+  end
+  items[#items + 1] = { "Открыть в журнале", function() openQuest(q.id) end }
   if focusSupported() then
     items[#items + 1] = { isFocused(q.id) and "Снять концентрацию" or "Сконцентрироваться",
       function() toggleFocus(q.id) end }
@@ -348,25 +357,12 @@ local function questMenu(q)
   showMenu(items)
 end
 
-local function zoneMenu(name)
+-- names — показанные группы того же вида (зоны или разделы)
+local function groupMenu(name, names)
   local d = db()
   showMenu({
-    { "Скрыть зону", function() for _, id in ipairs(visibleIds(name)) do d.hidden[id] = true end end },
-    { "Выше", function() move(d.zoneSeq, visibleZones(), name, -1) end },
-    { "Ниже", function() move(d.zoneSeq, visibleZones(), name, 1) end },
-  })
-end
-
-local function hiddenMenu(q)
-  local d = db()
-  showMenu({
-    { "Показать", function() d.hidden[q.id] = nil end },
-    { "Показать и закрепить", function() d.hidden[q.id] = nil; d.pinned[q.id] = true end, color = { 0.4, 0.8, 1 } },
-    { "Показать всю зону: " .. q.zone, function()
-      for _, z in ipairs(lastZones) do
-        if z.name == q.zone then for _, x in ipairs(z.quests) do d.hidden[x.id] = nil end end
-      end
-    end },
+    { "Выше", function() move(d.zoneSeq, names, name, -1) end },
+    { "Ниже", function() move(d.zoneSeq, names, name, 1) end },
   })
 end
 
@@ -374,7 +370,7 @@ end
 -- Отрисовка
 -------------------------------------------------------------------------------
 local BOTTOM_MARGIN = 120 -- снизу справа — сумки и меню
-local PIN_KEY = "#pinned" -- ключ свёрнутости группы «Закреплённые»
+local PIN_KEY = "#pinned" -- ключ свёрнутости группы «Избранное»
 local QUEST_X = 40       -- отступ названия квеста: слева от него кнопка меню и динамик
 
 -- прокрутить к offset (в пределах) и обновить полоску-индикатор справа
@@ -442,6 +438,9 @@ local function setAtlasOr(tex, atlas, file)
   return false
 end
 
+
+local STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1" -- звёздочка «в избранное»
+
 local function getLine()
   used = used + 1
   local l = lines[used]
@@ -453,18 +452,31 @@ local function getLine()
     l.text:SetJustifyH("LEFT")
     l.text:SetWordWrap(true)
     l.text:SetPoint("TOPLEFT")
+    -- справа: звёздочка (в избранное) или галочка «закрепить» + крестик «убрать из избранного»
+    l.star = CreateFrame("Button", nil, l)
+    l.star:SetSize(14, 14)
+    l.star:SetPoint("TOPRIGHT", 0, 1)
+    l.star.tex = l.star:CreateTexture(nil, "ARTWORK")
+    l.star.tex:SetAllPoints()
+    l.star.tex:SetTexture(STAR)
+    l.star:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+    l.star:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:SetText(self.on and "Убрать из избранного" or "В избранное")
+      GameTooltip:Show()
+    end)
+    l.star:SetScript("OnLeave", function() GameTooltip:Hide() end)
     l.x = CreateFrame("Button", nil, l)
     l.x:SetSize(14, 14)
     l.x:SetPoint("TOPRIGHT", 0, 1)
     l.x:SetNormalTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
     l.x:SetHighlightTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Highlight", "ADD")
-    l.x:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:SetText("Скрыть из списка")
-      GameTooltip:Show()
-    end)
-    l.x:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    -- слева от названия квеста: кнопка меню и динамик CatQuest
+    setTip(l.x, "Убрать из избранного")
+    l.pin = CreateFrame("CheckButton", nil, l, "UICheckButtonTemplate")
+    l.pin:SetSize(16, 16)
+    l.pin:SetPoint("RIGHT", l.x, "LEFT", -1, 0)
+    setTip(l.pin, "Закрепить: видно сверху на всех вкладках")
+    -- слева от названия квеста: значок концентрации и динамик CatQuest
     l.menuBtn = CreateFrame("Button", nil, l)
     l.menuBtn:SetSize(14, 14)
     l.menuBtn:SetPoint("TOPRIGHT", l, "TOPLEFT", -2, 1)
@@ -496,21 +508,40 @@ local function getLine()
   return l
 end
 
--- y — отступ сверху; indent — сдвиг вправо; возвращает новую y
-local function addLine(y, indent, text, font, color, onClick, onHide)
+-- y — отступ сверху; indent — сдвиг вправо; opts — кнопки справа:
+-- star = { on, click } — звёздочка; remove = fn — крестик; pin = { on, click } — галочка «закрепить»
+local function addLine(y, indent, text, font, color, onClick, opts)
+  opts = opts or {}
   local l = getLine()
   l:ClearAllPoints()
   l:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + indent, -y)
-  local width = W - 2 * PAD - indent - (onHide and 16 or 0)
+  local right = (opts.star or opts.remove) and 16 or 0
+  if opts.pin then right = right + 17 end
   l.text:SetFontObject(font)
-  l.text:SetWidth(width)
+  l.text:SetWidth(W - 2 * PAD - indent - right)
   l.text:SetText(text)
   l.text:SetTextColor(color[1], color[2], color[3])
   local h = math.max(12, l.text:GetStringHeight())
   l:SetSize(W - 2 * PAD - indent, h)
   l:SetScript("OnClick", onClick)
   l:EnableMouse(onClick ~= nil)
-  if onHide then l.x:SetScript("OnClick", function() onHide(); render() end); l.x:Show() else l.x:Hide() end
+  if opts.star then
+    l.star.on = opts.star.on
+    l.star.tex:SetDesaturated(not opts.star.on)
+    l.star.tex:SetAlpha(opts.star.on and 1 or 0.35)
+    l.star:SetScript("OnClick", function() opts.star.click(); render() end)
+    l.star:Show()
+  else
+    l.star:Hide()
+  end
+  if opts.remove then l.x:SetScript("OnClick", function() opts.remove(); render() end); l.x:Show() else l.x:Hide() end
+  if opts.pin then
+    l.pin:SetChecked(opts.pin.on and true or false)
+    l.pin:SetScript("OnClick", function() opts.pin.click(); render() end)
+    l.pin:Show()
+  else
+    l.pin:Hide()
+  end
   l.menuBtn:Hide()
   l.voice:Hide()
   l:Show()
@@ -528,63 +559,83 @@ local function levelTag(q)
   return ("[%d%s] "):format(q.level, (q.group or 0) > 0 and "+" or "")
 end
 
+local function grey(s) return s and ("  |cff808080" .. s .. "|r") or "" end
+
 function render()
   if not f then return end
   if not on() then f:Hide(); return end
-  local zones = scan()
-  if not zones then C_Timer.After(0.2, render); return end
-  zones = regroup(zones)
+  local headers = scan()
+  if not headers then C_Timer.After(0.2, render); return end
   local d = db()
+  local quests = collect(headers)
 
-  local zn, qids, present, total = {}, {}, {}, 0
-  for _, z in ipairs(zones) do
-    zn[#zn + 1] = z.name
-    for _, q in ipairs(z.quests) do qids[#qids + 1] = q.id; present[q.id] = true; total = total + 1 end
+  -- порядок групп и заданий; избранное — только из журнала
+  local gnames, ids, present, seenG = {}, {}, {}, {}
+  for _, q in ipairs(quests) do
+    ids[#ids + 1], present[q.id] = q.id, true
+    if q.place and not seenG[q.place] then seenG[q.place] = true; gnames[#gnames + 1] = q.place end
+    if q.section and not seenG[q.section] then seenG[q.section] = true; gnames[#gnames + 1] = q.section end
   end
-  syncSeq(d.zoneSeq, zn)
-  syncSeq(d.questSeq, qids)
-  for id in pairs(d.hidden) do if not present[id] then d.hidden[id] = nil end end
+  syncSeq(d.zoneSeq, gnames)
+  syncSeq(d.questSeq, ids)
+  for id in pairs(d.fav) do if not present[id] then d.fav[id] = nil end end
   for id in pairs(d.pinned) do if not present[id] then d.pinned[id] = nil end end
-  table.sort(zones, function(a, b) return seqIndex(d.zoneSeq, a.name) < seqIndex(d.zoneSeq, b.name) end)
-  for _, z in ipairs(zones) do
-    table.sort(z.quests, function(a, b) return seqIndex(d.questSeq, a.id) < seqIndex(d.questSeq, b.id) end)
-  end
-  lastZones = zones
+  table.sort(quests, function(a, b) return seqIndex(d.questSeq, a.id) < seqIndex(d.questSeq, b.id) end)
+  allQuests = quests
 
   for i = 1, used do lines[i]:Hide() end
   used = 0
 
-  local hiddenList = {}
-  for _, z in ipairs(zones) do
-    for _, q in ipairs(z.quests) do if d.hidden[q.id] then hiddenList[#hiddenList + 1] = q end end
+  -- группы по полю ("place" — зоны, "section" — разделы), в порядке zoneSeq
+  local function groups(field, keep)
+    local out, by = {}, {}
+    for _, q in ipairs(quests) do
+      local k = q[field]
+      if k and (not keep or keep(q)) then
+        local g = by[k]
+        if not g then g = { name = k, quests = {} }; by[k], out[#out + 1] = g, g end
+        g.quests[#g.quests + 1] = q
+      end
+    end
+    table.sort(out, function(a, b) return seqIndex(d.zoneSeq, a.name) < seqIndex(d.zoneSeq, b.name) end)
+    return out
   end
-  f.title:SetText(("Задания: %d из %d"):format(total - #hiddenList, total))
-  if f.zoneBtn then -- кнопка «Зона» подсвечена, пока режим включён
-    f.zoneBtn.bg:SetColorTexture(1, 0.82, 0, d.zoneMode and 0.45 or 0.1)
+  local function idList(list) local t = {} for i, q in ipairs(list) do t[i] = q.id end return t end
+  local function nameList(gs) local t = {} for i, g in ipairs(gs) do t[i] = g.name end return t end
+
+  local tab = d.tab
+  local here = GetRealZoneText and GetRealZoneText()
+  local zoneName = d.zoneManual and (d.zoneFixed or here) or here
+  local shown = {} -- что во вкладке (для «Остальных»)
+  local pins = {}
+  for _, q in ipairs(quests) do if d.pinned[q.id] then pins[#pins + 1] = q end end
+
+  -- шапка: заголовок, подсветка вкладки, «Свернуть все»
+  local count = 0
+  if tab == "fav" then for _, q in ipairs(quests) do if d.fav[q.id] then count = count + 1 end end end
+  local titles = {
+    all = ("Задания: %d"):format(#quests),
+    zone = "Зона: " .. tostring(zoneName),
+    other = "Прочее" .. (d.otherSection and (": " .. d.otherSection) or ""),
+    fav = ("Избранное: %d"):format(count),
+  }
+  f.title:SetText(titles[tab] or "")
+  for key, b in pairs(f.tabs) do
+    local active = key == tab
+    if key == "fav" then b.bg:SetColorTexture(0.4, 0.8, 1, active and 0.45 or 0.1)
+    else b.bg:SetColorTexture(1, 0.82, 0, active and 0.4 or 0.1) end
   end
+  f.autoBox:SetChecked(not d.zoneManual)
   f.minBtn.text:SetText(d.minimized and "+" or "–")
 
-  -- вкладки «Зоны» / «Разделы» — только если есть задания разделов
-  local cats = 0
-  for _, z in ipairs(zones) do if z.cat then cats = cats + #z.quests end end
-  if cats == 0 then d.tab = nil end
-  local showTabs = cats > 0 and not d.minimized
-  f.head = showTabs and HEAD + 20 or HEAD
-  f.sf:SetPoint("TOPLEFT", 0, -f.head)
-  f.tabZones:SetShown(showTabs)
-  f.tabCats:SetShown(showTabs)
-  f.tabCats.text:SetText(("Разделы (%d)"):format(cats))
-  f.tabZones.active, f.tabCats.active = d.tab ~= "cats", d.tab == "cats"
-  for _, t in ipairs({ f.tabZones, f.tabCats }) do
-    t.text:SetTextColor(unpack(t.active and { 1, 1, 1 } or { 0.6, 0.6, 0.6 }))
-    t.bg:SetColorTexture(1, 1, 1, t.active and 0.2 or 0.05)
-  end
-
-  -- одно задание: строка названия (значок концентрации, динамик, крестик) и цели под ней
-  local function drawQuest(q, y, suffix)
-    y = addLine(y, QUEST_X, levelTag(q) .. q.title .. (suffix or ""), "GameFontNormalSmall", questColor(q),
-      function(_, btn) if btn == "RightButton" then questMenu(q) else openQuest(q.id) end end,
-      function() d.hidden[q.id] = true; d.pinned[q.id] = nil end)
+  -- одно задание: строка названия (значок концентрации, динамик, кнопки справа) и цели под ней
+  local function drawQuest(q, y, suffix, sib, opts, indent)
+    indent = indent or QUEST_X
+    opts = opts or { star = { on = d.fav[q.id], click = function()
+      if d.fav[q.id] then d.fav[q.id], d.pinned[q.id] = nil, nil else d.fav[q.id] = true end
+    end } }
+    y = addLine(y, indent, levelTag(q) .. q.title .. (suffix or ""), "GameFontNormalSmall", questColor(q),
+      function(_, btn) if btn == "RightButton" then questMenu(q, sib) else openQuest(q.id) end end, opts)
     local l = lines[used]
     -- как в стандартном трекере: «?» — выполнено, сдать; три точки — в работе; светлое кольцо — концентрация
     local focused = isFocused(q.id)
@@ -594,7 +645,7 @@ function render()
     else setAtlasOr(l.menuBtn.icon, POI_PROGRESS, "Interface\\GossipFrame\\IncompleteQuestIcon") end
     l.menuBtn.glow:SetShown(focused and not ok) -- без атласа кольца — подсветка вместо него
     l.menuBtn:SetScript("OnClick", function()
-      if focusSupported() then toggleFocus(q.id); render() else questMenu(q) end
+      if focusSupported() then toggleFocus(q.id); render() else questMenu(q, sib) end
     end)
     l.menuBtn:Show()
     if catQuest() then
@@ -603,93 +654,113 @@ function render()
       l.voice:Show()
     end
     if q.done then
-      return addLine(y, QUEST_X + 10, "Выполнено — сдать", "GameFontHighlightSmall", { 0.4, 0.9, 0.4 })
+      return addLine(y, indent + 10, "Выполнено — сдать", "GameFontHighlightSmall", { 0.4, 0.9, 0.4 })
     end
     for _, o in ipairs(q.obj) do
-      y = addLine(y, QUEST_X + 10, "- " .. o.text, "GameFontHighlightSmall",
+      y = addLine(y, indent + 10, "- " .. o.text, "GameFontHighlightSmall",
         o.done and { 0.4, 0.9, 0.4 } or { 0.85, 0.85, 0.85 })
     end
     return y
   end
 
-  -- заголовок группы: ЛКМ — свернуть, ПКМ — onRight
-  local function drawHeader(y, key, title, count, color, onRight)
+  -- группа: заголовок (ЛКМ — свернуть, ПКМ — выше/ниже среди names) и её задания
+  local function drawGroup(y, key, title, list, color, names, suffixOf)
+    for _, q in ipairs(list) do shown[q.id] = true end
+    if tab == "all" then allKeys[#allKeys + 1] = key end
     local col = d.collapsed[key]
-    y = addLine(y + 3, 0, (col and "+ " or "– ") .. title .. (col and (" (" .. count .. ")") or ""),
+    y = addLine(y + 3, 0, (col and "+ " or "– ") .. title .. (col and (" (" .. #list .. ")") or ""),
       "GameFontNormal", color, function(_, btn)
-        if btn == "RightButton" then if onRight then onRight() end
+        if btn == "RightButton" then if names then groupMenu(title, names) end
         else d.collapsed[key] = not col or nil; render() end
       end)
-    return y, col
+    if not col then
+      local sib = idList(list)
+      for _, q in ipairs(list) do y = drawQuest(q, y, suffixOf and suffixOf(q), sib) end
+    end
+    return y
   end
+  local function zoneColor(name) return name == here and { 1, 1, 1 } or { 1, 0.82, 0 } end
+  local function note(y, text) return addLine(y + 3, 0, text, "GameFontHighlightSmall", { 0.6, 0.6, 0.6 }) end
 
   local y = 0
+  allKeys = {}
   if not d.minimized then
-    local here = GetRealZoneText and GetRealZoneText()
-
-    -- закреплённые — всегда сверху, при любой вкладке и режиме «Зона»
-    local pins = {}
-    for _, z in ipairs(zones) do
-      for _, q in ipairs(z.quests) do if d.pinned[q.id] then pins[#pins + 1] = q end end
+    -- закреплённые — сверху на всех вкладках, кроме «Избранного» (там они и так)
+    if tab ~= "fav" and #pins > 0 then
+      y = drawGroup(y, PIN_KEY, "Закреплённые", pins, { 0.4, 0.8, 1 }, nil, function(q) return grey(q.zone) end)
     end
-    if #pins > 0 then
-      local col
-      y, col = drawHeader(y, PIN_KEY, "Закреплённые", #pins, { 0.4, 0.8, 1 })
-      if not col then
-        for _, q in ipairs(pins) do y = drawQuest(q, y, "  |cff808080" .. q.zone .. "|r") end
+
+    if tab == "all" then
+      -- зоны, ниже — разделы журнала не по зонам; задание стоит везде, куда относится
+      local zg, sg = groups("place"), groups("section")
+      local zn, sn = nameList(zg), nameList(sg)
+      for _, g in ipairs(zg) do
+        y = drawGroup(y, g.name, g.name, g.quests, zoneColor(g.name), zn, function(q) return grey(q.section) end)
       end
-    end
-
-    local shownZones = 0
-    for _, z in ipairs(zones) do
-      if z.cat == (d.tab == "cats") then -- вкладка «Зоны» или «Разделы»
-        local vis = {}
-        for _, q in ipairs(z.quests) do
-          -- режим «Зона»: только задания зоны, где игрок сейчас (переключается сам при смене зоны)
-          if not d.hidden[q.id] and not d.pinned[q.id] and (not d.zoneMode or z.name == here) then
-            vis[#vis + 1] = q
-          end
-        end
-        if #vis > 0 then
-          shownZones = shownZones + 1
-          local name = z.name
-          local col
-          y, col = drawHeader(y, name, name, #vis, name == here and { 1, 1, 1 } or { 1, 0.82, 0 },
-            function() zoneMenu(name) end)
-          if not col then
-            for _, q in ipairs(vis) do y = drawQuest(q, y) end
-          end
-        end
+      for _, g in ipairs(sg) do
+        y = drawGroup(y, g.name, g.name, g.quests, { 1, 0.82, 0 }, sn, function(q) return grey(q.place) end)
       end
-    end
-    if d.zoneMode and shownZones == 0 then
-      y = addLine(y + 3, 0, "В зоне «" .. tostring(here) .. "» заданий нет", "GameFontHighlightSmall", { 0.6, 0.6, 0.6 })
+    elseif tab == "zone" then
+      local list = {}
+      for _, q in ipairs(quests) do if q.place == zoneName then list[#list + 1] = q end end
+      if #list > 0 then
+        y = drawGroup(y, zoneName, zoneName, list, zoneColor(zoneName), nil, function(q) return grey(q.section) end)
+      else
+        y = note(y, "В зоне «" .. tostring(zoneName) .. "» заданий нет")
+      end
+    elseif tab == "other" then
+      local sg = groups("section", function(q) return not d.otherSection or q.section == d.otherSection end)
+      local sn = nameList(sg)
+      for _, g in ipairs(sg) do
+        y = drawGroup(y, g.name, g.name, g.quests, { 1, 0.82, 0 }, sn, function(q) return grey(q.place) end)
+      end
+      if #sg == 0 then y = note(y, "Заданий не по зонам нет") end
+    elseif tab == "fav" then
+      local list = {}
+      for _, q in ipairs(quests) do if d.fav[q.id] then list[#list + 1] = q; shown[q.id] = true end end
+      local sib = idList(list)
+      for _, q in ipairs(list) do
+        y = drawQuest(q, y + 2, grey(q.zone), sib, {
+          pin = { on = d.pinned[q.id], click = function() d.pinned[q.id] = not d.pinned[q.id] or nil end },
+          remove = function() d.fav[q.id], d.pinned[q.id] = nil, nil end,
+        })
+      end
+      if #list == 0 then y = note(y, "Пусто. Добавить — звёздочка у задания\nили «Остальные» ниже.") end
     end
 
-    -- скрытые — тоже по зонам и разделам: ЛКМ по зоне — вернуть всю, по заданию — вернуть его
-    if #hiddenList > 0 then
-      y = addLine(y + 6, 0, (d.showHidden and "– " or "+ ") .. "Скрытые (" .. #hiddenList .. ")",
-        "GameFontNormalSmall", { 0.6, 0.6, 0.6 }, function() d.showHidden = not d.showHidden or nil; render() end)
-      if d.showHidden then
-        for _, z in ipairs(zones) do
-          local hz = {}
-          for _, q in ipairs(z.quests) do if d.hidden[q.id] then hz[#hz + 1] = q end end
-          if #hz > 0 then
-            y = addLine(y + 2, 8, z.name .. (z.cat and "  |cff808080раздел|r" or "") .. " (" .. #hz .. ")",
-              "GameFontNormalSmall", { 0.75, 0.65, 0.3 }, function(_, btn)
-                if btn == "RightButton" then return end
-                for _, q in ipairs(hz) do d.hidden[q.id] = nil end
-                render()
-              end)
-            for _, q in ipairs(hz) do
-              y = addLine(y, 20, levelTag(q) .. q.title, "GameFontHighlightSmall", { 0.55, 0.55, 0.55 },
-                function(_, btn) if btn == "RightButton" then hiddenMenu(q) else d.hidden[q.id] = nil; render() end end)
+    -- «Остальные» — что не попало во вкладку: по зонам, со звёздочкой «в избранное»
+    if tab ~= "all" then
+      local rest = {}
+      for _, q in ipairs(quests) do if not shown[q.id] then rest[#rest + 1] = q end end
+      if #rest > 0 then
+        y = addLine(y + 8, 0, (d.showRest and "– " or "+ ") .. "Остальные (" .. #rest .. ")",
+          "GameFontNormalSmall", { 0.6, 0.6, 0.6 }, function() d.showRest = not d.showRest or nil; render() end)
+        if d.showRest then
+          local by, order = {}, {}
+          for _, q in ipairs(rest) do
+            if not by[q.zone] then by[q.zone] = {}; order[#order + 1] = q.zone end
+            table.insert(by[q.zone], q)
+          end
+          table.sort(order, function(a, b) return seqIndex(d.zoneSeq, a) < seqIndex(d.zoneSeq, b) end)
+          for _, z in ipairs(order) do
+            y = addLine(y + 2, 8, z, "GameFontNormalSmall", { 0.75, 0.65, 0.3 })
+            for _, q in ipairs(by[z]) do
+              y = addLine(y, 20, levelTag(q) .. q.title, "GameFontHighlightSmall", { 0.6, 0.6, 0.6 },
+                function(_, btn) if btn == "RightButton" then questMenu(q) else openQuest(q.id) end end,
+                { star = { on = d.fav[q.id], click = function() d.fav[q.id] = not d.fav[q.id] or nil end } })
             end
           end
         end
       end
     end
   end
+
+  -- «Свернуть все» — только на «Все»
+  local anyOpen = false
+  for _, k in ipairs(allKeys) do if not d.collapsed[k] then anyOpen = true end end
+  f.collapseBtn:SetShown(tab == "all")
+  f.collapseBtn.text:SetText(anyOpen and "Свернуть" or "Развернуть")
+
   -- высота — до низа экрана (с запасом под панели), дальше прокрутка
   content:SetHeight(math.max(1, y))
   local top = f:GetTop() or UIParent:GetHeight()
@@ -709,10 +780,12 @@ end
 -------------------------------------------------------------------------------
 -- Рамка и стандартный трекер
 -------------------------------------------------------------------------------
-local function headButton(text, tip, x, onClick)
+-- x < 0 — от правого края; y — сдвиг строки (0 — первая строка шапки)
+local function headButton(text, tip, x, w, y, onClick)
   local b = CreateFrame("Button", nil, f)
-  b:SetSize(text == "–" and 18 or 44, 16)
-  b:SetPoint("TOPRIGHT", f, "TOPRIGHT", x, -4)
+  b:SetSize(w, 16)
+  if x < 0 then b:SetPoint("TOPRIGHT", f, "TOPRIGHT", x, y - 4)
+  else b:SetPoint("TOPLEFT", f, "TOPLEFT", x, y - 4) end
   b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
   local bg = b:CreateTexture(nil, "BACKGROUND")
   b.bg = bg
@@ -721,8 +794,10 @@ local function headButton(text, tip, x, onClick)
   b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   b.text:SetPoint("CENTER")
   b.text:SetText(text)
-  -- «Все», «Зона», «Скрыть» заодно разворачивают свёрнутый список; «–» переключает сам
-  b:SetScript("OnClick", function()
+  -- кнопки второй строки заодно разворачивают свёрнутый список; «–» переключает сам
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b:SetScript("OnClick", function(_, mb)
+    if mb == "RightButton" then if b.onRight then b.onRight() end; return end -- ПКМ — своё меню (у «Разделов»)
     if text ~= "–" then db().minimized = nil end
     onClick(); render()
   end)
@@ -813,47 +888,84 @@ local function build()
   f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   f.title:SetPoint("TOPLEFT", PAD, -5)
 
-  f.minBtn = headButton("–", "Свернуть / развернуть список", -PAD, function() d.minimized = not d.minimized or nil end)
-  headButton("Скрыть", "Скрыть все задания из списка\n(вернуть — «Все» или «Скрытые» внизу)", -PAD - 20, function()
-    for _, z in ipairs(lastZones) do for _, q in ipairs(z.quests) do d.hidden[q.id] = true end end
-  end)
-  f.zoneBtn = headButton("Зона", "Только задания зоны, где ты сейчас —\nсписок сам переключается при смене зоны.\nЕщё раз — выключить", -PAD - 66, function()
-    d.zoneMode = not d.zoneMode or nil
-    d.tab = nil
-  end)
-  headButton("Все", "Показать все задания", -PAD - 112, function() wipe(d.hidden); d.zoneMode = nil end)
+  f.head = HEAD
 
-  -- вкладки под шапкой
-  local function tab(text, x, key)
-    local t = CreateFrame("Button", nil, f)
-    t:SetSize(90, 16)
-    t:SetPoint("TOPLEFT", f, "TOPLEFT", x, -HEAD)
-    t.bg = t:CreateTexture(nil, "BACKGROUND")
-    t.bg:SetAllPoints()
-    t.text = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    t.text:SetPoint("CENTER")
-    t.text:SetText(text)
-    t:SetScript("OnClick", function() d.tab = key; f.sf:SetVerticalScroll(0); render() end)
-    t:Hide()
-    return t
+  f.minBtn = headButton("–", "Свернуть / развернуть список", -PAD, 18, 0, function() d.minimized = not d.minimized or nil end)
+
+  -- вторая строка — вкладки: Все | Зона [x] | Прочее | Избранное | Свернуть (на «Все»)
+  local row = -TOOL_Y
+  f.tabs = {}
+  f.tabs.all = headButton("Все", "Все задания: зоны, ниже — разделы не по зонам", PAD, 34, row, function()
+    d.tab = "all"
+  end)
+  local zoneBtn = headButton("Зона", "Задания одной зоны.\nГалочка — зона, где ты сейчас (переключается сама);\nбез галочки — зона на момент нажатия",
+    PAD + 38, 58, row, function()
+      d.tab = "zone"
+      if d.zoneManual then d.zoneFixed = GetRealZoneText and GetRealZoneText() end
+    end)
+  f.tabs.zone = zoneBtn
+  local box = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+  box:SetSize(18, 18)
+  box:SetPoint("RIGHT", zoneBtn, "RIGHT", 1, 0) -- галочка прямо на кнопке «Зона», справа
+  box:SetFrameLevel(zoneBtn:GetFrameLevel() + 2)
+  zoneBtn.text:ClearAllPoints()
+  zoneBtn.text:SetPoint("CENTER", -8, 0) -- надпись левее, справа — галочка
+  box:SetScript("OnClick", function(self)
+    d.zoneManual = not self:GetChecked() or nil
+    if d.zoneManual then d.zoneFixed = GetRealZoneText and GetRealZoneText() end
+    d.tab, d.minimized = "zone", nil
+    render()
+  end)
+  box:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:SetText("Авто-зона: вкладка «Зона» показывает зону,\nгде ты сейчас, и переключается при перелёте")
+    GameTooltip:Show()
+  end)
+  box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  f.autoBox = box
+  f.tabs.other = headButton("Прочее", "Задания не по зонам: изготовление, профессии, класс, праздники.\nПравая кнопка — один раздел",
+    PAD + 100, 56, row, function() d.tab, d.otherSection = "other", nil end)
+  f.tabs.other.onRight = function()
+    local items, count, order = {}, {}, {}
+    for _, q in ipairs(allQuests) do
+      if q.section then
+        if not count[q.section] then order[#order + 1] = q.section end
+        count[q.section] = (count[q.section] or 0) + 1
+      end
+    end
+    for _, name in ipairs(order) do
+      items[#items + 1] = { ("%s (%d)"):format(name, count[name]), function()
+        d.tab, d.otherSection, d.minimized = "other", name, nil
+      end }
+    end
+    if #items == 0 then msg("в журнале нет заданий не по зонам."); return end
+    showMenu(items)
   end
-  f.tabZones = tab("Зоны", PAD, nil)
-  f.tabCats = tab("Разделы", PAD + 94, "cats")
+  f.tabs.fav = headButton("Избранное", "Свой список: закрепить (видно сверху на всех вкладках)\nили убрать. Добавить — звёздочка у задания",
+    PAD + 160, 70, row, function() d.tab = "fav" end)
+  f.collapseBtn = headButton("Свернуть", "Свернуть / развернуть все группы", PAD + 234, 56, row, function()
+    local anyOpen = false
+    for _, k in ipairs(allKeys) do if not d.collapsed[k] then anyOpen = true end end
+    for _, k in ipairs(allKeys) do d.collapsed[k] = anyOpen or nil end
+  end)
 
   -- ПКМ по шапке — настройки
   f:SetScript("OnMouseUp", function(_, btn)
     if btn ~= "RightButton" then return end
-    if not (next(loadMaps()) and CQ.GetQuestsOnMap) then
-      msg("группировка по меткам недоступна в этом клиенте.")
-      return
-    end
-    local byGiver = d.byGiver
-    showMenu({
-      { (byGiver and "[  ] " or "[x] ") .. "Зоны по метке на карте (где выполнять)", function()
+    local items = {}
+    if next(loadMaps()) and CQ.GetQuestsOnMap then
+      local byGiver = d.byGiver
+      items[#items + 1] = { (byGiver and "[  ] " or "[x] ") .. "Зоны по метке на карте (где выполнять)", function()
         d.byGiver = nil; targetsAt = -10
-      end },
-      { (byGiver and "[x] " or "[  ] ") .. "Зоны по месту выдачи (как в журнале)", function() d.byGiver = true end },
-    })
+      end }
+      items[#items + 1] = { (byGiver and "[x] " or "[  ] ") .. "Зоны по месту выдачи (как в журнале)",
+        function() d.byGiver = true end }
+    end
+    if focusSupported() then
+      items[#items + 1] = { (d.noFocusNew and "[  ] " or "[x] ") .. "Фокус на только что взятом задании",
+        function() d.noFocusNew = not d.noFocusNew or nil end }
+    end
+    showMenu(items)
   end)
 
   suppressDefault()
@@ -894,8 +1006,15 @@ ev:RegisterEvent("QUEST_LOG_UPDATE")
 ev:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 pcall(ev.RegisterEvent, ev, "SUPER_TRACKING_CHANGED") -- концентрацию сменили на карте
 ev:RegisterEvent("PLAYER_ENTERING_WORLD")
-ev:SetScript("OnEvent", function(_, event)
+ev:RegisterEvent("QUEST_ACCEPTED")
+ev:SetScript("OnEvent", function(_, event, a1, a2)
   if event == "PLAYER_LOGIN" then build()
+  elseif event == "QUEST_ACCEPTED" then
+    -- как в стандартном списке: фокус на только что взятое задание (классика: индекс, id; новый клиент: id)
+    local id = a2 or a1
+    if f and id and not db().noFocusNew and focusSupported() then
+      C_Timer.After(0.5, function() _G.C_SuperTrack.SetSuperTrackedQuestID(id); refresh() end)
+    end
   elseif f then
     if event == "PLAYER_ENTERING_WORLD" then suppressDefault() end
     if event ~= "QUEST_LOG_UPDATE" then targetsAt = -10 end -- сменилась зона — метки перечитать
