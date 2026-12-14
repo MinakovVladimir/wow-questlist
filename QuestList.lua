@@ -186,11 +186,32 @@ local function loadMaps()
     for _, info in ipairs(M.GetMapChildrenInfo(c, nil, true) or {}) do
       if info.mapType == 3 or info.mapType == 4 then -- зона, подземелье
         mapNames[info.name] = true
-        if info.mapType == 3 then zoneMaps[#zoneMaps + 1] = { id = info.mapID, name = info.name } end
+        if info.mapType == 3 then zoneMaps[#zoneMaps + 1] = { id = info.mapID, name = info.name, cont = c } end
       end
     end
   end
   return mapNames
+end
+
+-- зона карты: подзону или микрокарту поднять до зоны; не зона (материк, вода) — nil
+local function mapZoneName(mapID)
+  local M = _G.C_Map
+  local info = M.GetMapInfo and M.GetMapInfo(mapID)
+  while info and (info.mapType or 0) >= 5 and info.parentMapID and info.parentMapID > 0 do
+    info = M.GetMapInfo(info.parentMapID)
+  end
+  return info and info.mapType == 3 and info.name or nil
+end
+
+-- в какой зоне лежит точка (x, y) карты зоны m: карта зоны — прямоугольник и захватывает края
+-- соседей, поэтому точку переводим в координаты материка и спрашиваем зону по её настоящим границам
+local function pointZone(m, x, y)
+  local M = _G.C_Map
+  if not (x and y and m.cont and M.GetMapRectOnMap and M.GetMapInfoAtPosition) then return nil end
+  local ok, l, r, t, b = pcall(M.GetMapRectOnMap, m.id, m.cont)
+  if not (ok and l and r and t and b and r > l and b > t) then return nil end
+  local ok2, info = pcall(M.GetMapInfoAtPosition, m.cont, l + x * (r - l), t + y * (b - t))
+  return ok2 and info and info.mapID and mapZoneName(info.mapID) or nil
 end
 
 local targets, targetsAt = {}, -10
@@ -199,13 +220,32 @@ local function questTargets()
   targetsAt, targets = GetTime(), {}
   if not CQ.GetQuestsOnMap then return targets end
   loadMaps()
-  local here = GetRealZoneText and GetRealZoneText()
+  -- для каждого задания — зоны его меток: точные (по точке) и запасные (по карте, где метка видна)
+  local exact, rough, order = {}, {}, {}
+  local function add(list, id, z)
+    list[id] = list[id] or {}
+    for _, v in ipairs(list[id]) do if v == z then return end end
+    table.insert(list[id], z)
+  end
   for _, m in ipairs(zoneMaps) do
     for _, q in ipairs(CQ.GetQuestsOnMap(m.id) or {}) do
       local id = q.questID
-      -- метки в нескольких зонах — предпочесть текущую
-      if id and (not targets[id] or m.name == here) then targets[id] = m.name end
+      if id then
+        if not exact[id] and not rough[id] then order[#order + 1] = id end
+        local z = pointZone(m, q.x, q.y)
+        if z then add(exact, id, z) else add(rough, id, m.name) end
+      end
     end
+  end
+  -- метки в разных зонах — предпочесть текущую (и среди запасных: это другие метки, не дубли точных);
+  -- иначе — первая точная
+  local here = GetRealZoneText and GetRealZoneText()
+  for _, id in ipairs(order) do
+    local pick = (exact[id] or rough[id])[1]
+    for _, list in ipairs({ exact[id] or {}, rough[id] or {} }) do
+      for _, z in ipairs(list) do if z == here then pick = z end end
+    end
+    targets[id] = pick
   end
   return targets
 end
