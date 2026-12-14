@@ -5,7 +5,8 @@
 --   «Зона» — задания одной зоны; галочка на кнопке (по умолчанию) — зона, где игрок сейчас, иначе —
 --           зона на момент нажатия. «Прочее» — разделы не по зонам (ПКМ — один раздел).
 --   «Избранное» — свой список: закрепить (видно сверху на всех вкладках) или убрать.
---   «Остальные» внизу (кроме «Все») — что не попало во вкладку; звёздочка — в избранное.
+--   «Сдать» — выполненные задания по зонам; на кнопке — сколько их.
+--   «Остальные» внизу («Зона», «Прочее», «Избранное») — что не попало во вкладку; звёздочка — в избранное.
 --   Квест: ЛКМ — открыть в журнале, ПКМ — меню, значок слева — концентрация, динамик — CatQuest.
 --   Группа: ЛКМ — свернуть, ПКМ — выше/ниже. ПКМ по шапке — настройки.
 -- Прокрутка — колесо, размер — Ctrl+колесо или /questlist size 120. Перетащить — Shift + ЛКМ.
@@ -611,14 +612,19 @@ function render()
   for _, q in ipairs(quests) do if d.pinned[q.id] then pins[#pins + 1] = q end end
 
   -- шапка: заголовок, подсветка вкладки, «Свернуть все»
-  local count = 0
-  if tab == "fav" then for _, q in ipairs(quests) do if d.fav[q.id] then count = count + 1 end end end
+  local count, ready = 0, 0
+  for _, q in ipairs(quests) do
+    if d.fav[q.id] then count = count + 1 end
+    if q.done then ready = ready + 1 end
+  end
   local titles = {
     all = ("Задания: %d"):format(#quests),
     zone = "Зона: " .. tostring(zoneName),
     other = "Прочее" .. (d.otherSection and (": " .. d.otherSection) or ""),
     fav = ("Избранное: %d"):format(count),
+    done = ("Сдать: %d"):format(ready),
   }
+  f.tabs.done.text:SetText(ready > 0 and ("Сдать " .. ready) or "Сдать")
   f.title:SetText(titles[tab] or "")
   for key, b in pairs(f.tabs) do
     local active = key == tab
@@ -685,8 +691,8 @@ function render()
   local y = 0
   allKeys = {}
   if not d.minimized then
-    -- закреплённые — сверху на всех вкладках, кроме «Избранного» (там они и так)
-    if tab ~= "fav" and #pins > 0 then
+    -- закреплённые — сверху на всех вкладках, кроме «Избранного» (там они и так) и «Сдать» (только готовые)
+    if tab ~= "fav" and tab ~= "done" and #pins > 0 then
       y = drawGroup(y, PIN_KEY, "Закреплённые", pins, { 0.4, 0.8, 1 }, nil, function(q) return grey(q.zone) end)
     end
 
@@ -726,10 +732,20 @@ function render()
         })
       end
       if #list == 0 then y = note(y, "Пусто. Добавить — звёздочка у задания\nили «Остальные» ниже.") end
+    elseif tab == "done" then
+      -- выполненные — по зонам (метка выполненного задания — обычно там, где сдавать);
+      -- свёрнутость групп своя, не как на «Все»
+      local dg = groups("zone", function(q) return q.done end)
+      local dn = nameList(dg)
+      for _, g in ipairs(dg) do
+        y = drawGroup(y, "done:" .. g.name, g.name, g.quests, zoneColor(g.name), dn,
+          function(q) return q.place and grey(q.section) end)
+      end
+      if #dg == 0 then y = note(y, "Готовых к сдаче заданий нет") end
     end
 
     -- «Остальные» — что не попало во вкладку: по зонам, со звёздочкой «в избранное»
-    if tab ~= "all" then
+    if tab ~= "all" and tab ~= "done" then
       local rest = {}
       for _, q in ipairs(quests) do if not shown[q.id] then rest[#rest + 1] = q end end
       if #rest > 0 then
@@ -759,7 +775,10 @@ function render()
   local anyOpen = false
   for _, k in ipairs(allKeys) do if not d.collapsed[k] then anyOpen = true end end
   f.collapseBtn:SetShown(tab == "all")
-  f.collapseBtn.text:SetText(anyOpen and "Свернуть" or "Развернуть")
+  f.collapseBtn.text:SetText(anyOpen and "– Свернуть все" or "+ Развернуть все")
+  -- на «Все» шапка на строку выше: под вкладками — «Свернуть»
+  f.head = tab == "all" and HEAD + TOOL_Y or HEAD
+  f.sf:SetPoint("TOPLEFT", 0, -f.head)
 
   -- высота — до низа экрана (с запасом под панели), дальше прокрутка
   content:SetHeight(math.max(1, y))
@@ -892,7 +911,7 @@ local function build()
 
   f.minBtn = headButton("–", "Свернуть / развернуть список", -PAD, 18, 0, function() d.minimized = not d.minimized or nil end)
 
-  -- вторая строка — вкладки: Все | Зона [x] | Прочее | Избранное | Свернуть (на «Все»)
+  -- вторая строка — вкладки: Все | Зона [x] | Прочее | Избранное | Сдать
   local row = -TOOL_Y
   f.tabs = {}
   f.tabs.all = headButton("Все", "Все задания: зоны, ниже — разделы не по зонам", PAD, 34, row, function()
@@ -943,7 +962,11 @@ local function build()
   end
   f.tabs.fav = headButton("Избранное", "Свой список: закрепить (видно сверху на всех вкладках)\nили убрать. Добавить — звёздочка у задания",
     PAD + 160, 70, row, function() d.tab = "fav" end)
-  f.collapseBtn = headButton("Свернуть", "Свернуть / развернуть все группы", PAD + 234, 56, row, function()
+  f.tabs.done = headButton("Сдать", "Выполненные задания — готовы к сдаче, по зонам", PAD + 234, 56, row,
+    function() d.tab = "done" end)
+  -- «Свернуть все» (только на «Все») — третья строка, под вкладками слева
+  f.collapseBtn = headButton("– Свернуть все", "Свернуть / развернуть все группы (зоны и разделы)", PAD, 110,
+    -2 * TOOL_Y, function()
     local anyOpen = false
     for _, k in ipairs(allKeys) do if not d.collapsed[k] then anyOpen = true end end
     for _, k in ipairs(allKeys) do d.collapsed[k] = anyOpen or nil end
