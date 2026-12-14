@@ -723,8 +723,10 @@ function render()
     return y
   end
 
-  -- группа: заголовок (ЛКМ — свернуть, ПКМ — выше/ниже среди names) и её задания
+  -- группа: заголовок (ЛКМ — свернуть, ПКМ — выше/ниже среди names) и её задания.
+  -- Свёрнутость у каждой вкладки своя: на «Все» ключ как есть, на прочих — с приставкой вкладки
   local function drawGroup(y, key, title, list, color, names, suffixOf)
+    if tab ~= "all" and tab ~= "done" then key = tab .. ":" .. key end
     for _, q in ipairs(list) do shown[q.id] = true end
     if tab == "all" then allKeys[#allKeys + 1] = key end
     local col = d.collapsed[key]
