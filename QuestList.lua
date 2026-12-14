@@ -6,6 +6,7 @@
 --           зона на момент нажатия. «Прочее» — разделы не по зонам (ПКМ — один раздел).
 --   «Избранное» — свой список: закрепить (видно сверху на всех вкладках) или убрать.
 --   «Сдать» — выполненные задания по зонам; на кнопке — сколько их.
+--   «Фокус» под вкладками — задание в фокусе на любой вкладке (во вкладке не дублируется); свой «–/+».
 --   «Остальные» внизу («Зона», «Прочее», «Избранное») — что не попало во вкладку; звёздочка — в избранное.
 --   Квест: ЛКМ — открыть в журнале, ПКМ — меню, значок слева — концентрация, динамик — CatQuest.
 --   Группа: ЛКМ — свернуть, ПКМ — выше/ниже. ПКМ по шапке — настройки.
@@ -17,6 +18,7 @@ local W, PAD, HEAD, TOOL_Y, LINE_GAP = 300, 6, 44, 20, 1 -- шапка: заго
 local CQ = _G.C_QuestLog or {}
 
 local f, menu, content
+local canvas -- куда рисуются строки: список (content) или блок «Фокус» (f.focus)
 local scrollTo, placeTop, setScale
 local lines, used = {}, 0
 local allQuests = {}  -- последний сбор: все задания журнала
@@ -554,8 +556,10 @@ end
 local function addLine(y, indent, text, font, color, onClick, opts)
   opts = opts or {}
   local l = getLine()
+  local parent = canvas or content
+  if l:GetParent() ~= parent then l:SetParent(parent) end
   l:ClearAllPoints()
-  l:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + indent, -y)
+  l:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD + indent, -y)
   local right = (opts.star or opts.remove) and 16 or 0
   if opts.pin then right = right + 17 end
   l.text:SetFontObject(font)
@@ -624,6 +628,16 @@ function render()
   table.sort(quests, function(a, b) return seqIndex(d.questSeq, a.id) < seqIndex(d.questSeq, b.id) end)
   allQuests = quests
 
+  -- задание в фокусе — в своём блоке под вкладками; во вкладке и в «Закреплённых» его нет
+  local focusQ
+  if focusSupported() and not d.noFocusBlock then
+    for _, q in ipairs(allQuests) do if isFocused(q.id) then focusQ = q end end
+  end
+  if focusQ then
+    quests = {}
+    for _, q in ipairs(allQuests) do if q ~= focusQ then quests[#quests + 1] = q end end
+  end
+
   for i = 1, used do lines[i]:Hide() end
   used = 0
 
@@ -653,12 +667,12 @@ function render()
 
   -- шапка: заголовок, подсветка вкладки, «Свернуть все»
   local count, ready = 0, 0
-  for _, q in ipairs(quests) do
+  for _, q in ipairs(allQuests) do
     if d.fav[q.id] then count = count + 1 end
     if q.done then ready = ready + 1 end
   end
   local titles = {
-    all = ("Задания: %d"):format(#quests),
+    all = ("Задания: %d"):format(#allQuests),
     zone = "Зона: " .. tostring(zoneName),
     other = "Прочее" .. (d.otherSection and (": " .. d.otherSection) or ""),
     fav = ("Избранное: %d"):format(count),
@@ -726,7 +740,32 @@ function render()
     return y
   end
   local function zoneColor(name) return name == here and { 1, 1, 1 } or { 1, 0.82, 0 } end
-  local function note(y, text) return addLine(y + 3, 0, text, "GameFontHighlightSmall", { 0.6, 0.6, 0.6 }) end
+  -- пустая вкладка; fits — задание в фокусе подходит под неё (оно выше, в блоке «Фокус»)
+  local function note(y, text, fits)
+    if fits then text = "Здесь только задание в фокусе (выше)" end
+    return addLine(y + 3, 0, text, "GameFontHighlightSmall", { 0.6, 0.6, 0.6 })
+  end
+
+  -- блок «Фокус» под вкладками: не прокручивается, виден и при свёрнутом списке; свой «–/+»
+  local fh = 0
+  if focusQ then
+    canvas = f.focus
+    local q, col = focusQ, d.focusCollapsed
+    fh = addLine(3, 0, col and ("+ Фокус: " .. levelTag(q) .. q.title) or "– Фокус", "GameFontNormal",
+      { 1, 0.82, 0 }, function(_, btn)
+        if btn == "RightButton" then questMenu(q) else d.focusCollapsed = not col or nil; render() end
+      end)
+    if not col then fh = drawQuest(q, fh, grey(q.zone)) end
+    fh = fh + 4
+    canvas = content
+  end
+  f.focus:SetHeight(math.max(1, fh))
+  f.focus:SetShown(focusQ ~= nil)
+  -- «Свернуть все» (на «Все») — под блоком «Фокус»; дальше список
+  f.collapseBtn:ClearAllPoints()
+  f.collapseBtn:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -HEAD - fh)
+  f.head = HEAD + fh + (tab == "all" and TOOL_Y or 0)
+  f.sf:SetPoint("TOPLEFT", 0, -f.head)
 
   local y = 0
   allKeys = {}
@@ -752,7 +791,7 @@ function render()
       if #list > 0 then
         y = drawGroup(y, zoneName, zoneName, list, zoneColor(zoneName), nil, function(q) return grey(q.section) end)
       else
-        y = note(y, "В зоне «" .. tostring(zoneName) .. "» заданий нет")
+        y = note(y, "В зоне «" .. tostring(zoneName) .. "» заданий нет", focusQ and focusQ.place == zoneName)
       end
     elseif tab == "other" then
       local sg = groups("section", function(q) return not d.otherSection or q.section == d.otherSection end)
@@ -760,7 +799,10 @@ function render()
       for _, g in ipairs(sg) do
         y = drawGroup(y, g.name, g.name, g.quests, { 1, 0.82, 0 }, sn, function(q) return grey(q.place) end)
       end
-      if #sg == 0 then y = note(y, "Заданий не по зонам нет") end
+      if #sg == 0 then
+        y = note(y, "Заданий не по зонам нет", focusQ and focusQ.section
+          and (not d.otherSection or focusQ.section == d.otherSection))
+      end
     elseif tab == "fav" then
       local list = {}
       for _, q in ipairs(quests) do if d.fav[q.id] then list[#list + 1] = q; shown[q.id] = true end end
@@ -771,7 +813,9 @@ function render()
           remove = function() d.fav[q.id], d.pinned[q.id] = nil, nil end,
         })
       end
-      if #list == 0 then y = note(y, "Пусто. Добавить — звёздочка у задания\nили «Остальные» ниже.") end
+      if #list == 0 then
+        y = note(y, "Пусто. Добавить — звёздочка у задания\nили «Остальные» ниже.", focusQ and d.fav[focusQ.id])
+      end
     elseif tab == "done" then
       -- выполненные — по зонам (метка выполненного задания — обычно там, где сдавать);
       -- свёрнутость групп своя, не как на «Все»
@@ -781,7 +825,7 @@ function render()
         y = drawGroup(y, "done:" .. g.name, g.name, g.quests, zoneColor(g.name), dn,
           function(q) return q.place and grey(q.section) end)
       end
-      if #dg == 0 then y = note(y, "Готовых к сдаче заданий нет") end
+      if #dg == 0 then y = note(y, "Готовых к сдаче заданий нет", focusQ and focusQ.done) end
     end
 
     -- «Остальные» — что не попало во вкладку: по зонам, со звёздочкой «в избранное»
@@ -816,9 +860,6 @@ function render()
   for _, k in ipairs(allKeys) do if not d.collapsed[k] then anyOpen = true end end
   f.collapseBtn:SetShown(tab == "all")
   f.collapseBtn.text:SetText(anyOpen and "– Свернуть все" or "+ Развернуть все")
-  -- на «Все» шапка на строку выше: под вкладками — «Свернуть»
-  f.head = tab == "all" and HEAD + TOOL_Y or HEAD
-  f.sf:SetPoint("TOPLEFT", 0, -f.head)
 
   -- высота — до низа экрана (с запасом под панели), дальше прокрутка
   content:SetHeight(math.max(1, y))
@@ -934,6 +975,16 @@ local function build()
   content = CreateFrame("Frame", nil, sf)
   content:SetSize(W, 1)
   sf:SetScrollChild(content)
+  canvas = content
+  -- блок «Фокус»: под вкладками, над списком (высоту задаёт render); снизу — тонкая черта
+  f.focus = CreateFrame("Frame", nil, f)
+  f.focus:SetPoint("TOPLEFT", 0, -HEAD)
+  f.focus:SetSize(W, 1)
+  local sep = f.focus:CreateTexture(nil, "ARTWORK")
+  sep:SetColorTexture(1, 0.82, 0, 0.3)
+  sep:SetHeight(1)
+  sep:SetPoint("BOTTOMLEFT", PAD, 1)
+  sep:SetPoint("BOTTOMRIGHT", -PAD, 1)
   sf:EnableMouseWheel(true)
   sf:SetScript("OnMouseWheel", function(self, delta)
     if IsControlKeyDown() then setScale((db().scale or 1) + delta * 0.05); render(); return end -- Ctrl+колесо — размер
@@ -1027,6 +1078,8 @@ local function build()
     if focusSupported() then
       items[#items + 1] = { (d.noFocusNew and "[  ] " or "[x] ") .. "Фокус на только что взятом задании",
         function() d.noFocusNew = not d.noFocusNew or nil end }
+      items[#items + 1] = { (d.noFocusBlock and "[  ] " or "[x] ") .. "Выделять задание в фокусе (под вкладками)",
+        function() d.noFocusBlock = not d.noFocusBlock or nil end }
     end
     showMenu(items)
   end)
