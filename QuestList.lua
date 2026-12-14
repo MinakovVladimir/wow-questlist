@@ -8,7 +8,8 @@
 --   «Сдать» — выполненные задания по зонам; на кнопке — сколько их.
 --   «Фокус» под вкладками — задание в фокусе на любой вкладке (во вкладке не дублируется); свой «–/+».
 --   «Остальные» внизу («Зона», «Прочее», «Избранное») — что не попало во вкладку; звёздочка — в избранное.
---   Квест: ЛКМ — открыть в журнале, ПКМ — меню, значок слева — концентрация, динамик — CatQuest.
+--   Квест: ЛКМ — открыть в журнале, ПКМ — меню, значок слева — концентрация, динамик — CatQuest,
+--          кнопка справа — предмет задания.
 --   Группа: ЛКМ — свернуть, ПКМ — выше/ниже. ПКМ по шапке — настройки.
 -- Прокрутка — колесо, размер — Ctrl+колесо или /questlist size 120. Перетащить — Shift + ЛКМ.
 -- Включить/выключить (вернуть стандартный трекер) — /questlist.
@@ -19,7 +20,7 @@ local CQ = _G.C_QuestLog or {}
 
 local f, menu, content
 local canvas -- куда рисуются строки: список (content) или блок «Фокус» (f.focus)
-local scrollTo, placeTop, setScale
+local scrollTo, placeTop, setScale, placeItems
 local lines, used = {}, 0
 local allQuests = {}  -- последний сбор: все задания журнала
 local allKeys = {}    -- ключи групп вкладки «Все» (для «Свернуть все»)
@@ -160,9 +161,17 @@ local function scan()
           zone = { name = "Без заголовка", quests = {} }
           byName[zone.name], zones[#zones + 1] = zone, zone
         end
+        -- предмет задания (манок, фляжка…): ссылка, значок, заряды, показывать ли у выполненного
+        local item
+        if _G.GetQuestLogSpecialItemInfo then
+          local ok, link, icon, charges, showDone = pcall(_G.GetQuestLogSpecialItemInfo, i)
+          if ok and link then
+            item = { link = link, icon = icon, charges = charges, showDone = showDone, index = i }
+          end
+        end
         zone.quests[#zone.quests + 1] = {
           id = id, title = title, level = level or 0, group = group or 0, zone = zone.name,
-          done = done, failed = failed, obj = objectives(i, id),
+          done = done, failed = failed, obj = objectives(i, id), item = item,
         }
       end
     end
@@ -423,6 +432,7 @@ function scrollTo(offset)
   local maxScroll = math.max(0, fullH - viewH)
   offset = math.min(math.max(0, offset), maxScroll)
   sf:SetVerticalScroll(offset)
+  placeItems()
   if maxScroll > 0 and viewH > 0 then
     local thumbH = math.max(20, viewH * viewH / fullH)
     f.thumb:SetHeight(thumbH)
@@ -483,6 +493,114 @@ end
 
 
 local STAR = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1" -- звёздочка «в избранное»
+
+-------------------------------------------------------------------------------
+-- Кнопка предмета задания (манок, фляжка…) — как в стандартном трекере.
+-- Применить предмет может только защищённая кнопка игры; в бою её нельзя создать, показать, спрятать
+-- или сдвинуть. Поэтому кнопки живут сами по себе (родитель — UIParent, без привязки к нашей рамке —
+-- иначе рамка стала бы защищённой и в бою не обновлялась бы) и ставятся по месту строки задания
+-- только вне боя. В бою список обновляется как обычно, а кнопки стоят где стояли — до конца боя.
+-------------------------------------------------------------------------------
+local ITEM_SIZE = 26
+local itemBtns = {}   -- пул защищённых кнопок
+local itemReq = {}    -- из последней отрисовки: { line, item, id } — какие кнопки и у каких строк
+local itemsDirty = false
+
+local function inCombat() return _G.InCombatLockdown and _G.InCombatLockdown() end
+
+local function hasItem(q) return q.item and (not q.done or q.item.showDone) end
+
+-- номер задания в журнале сейчас (в бою журнал может сдвинуться, а кнопка — нет)
+local function itemIndex(b) return b.questID and logIndex(b.questID) end
+
+local function itemCooldown(b)
+  local get, i = _G.GetQuestLogSpecialItemCooldown, itemIndex(b)
+  local start, duration, enable
+  if get and i then start, duration, enable = get(i) end
+  if start and duration and duration > 0 and enable ~= 0 then b.cd:SetCooldown(start, duration)
+  else b.cd:Clear() end
+end
+
+-- незащищённое — можно и в бою: значок, заряды, перезарядка
+local function itemVisual(b, it)
+  b.link = it.link
+  b.icon:SetTexture(it.icon)
+  b.count:SetText((it.charges or 0) > 0 and it.charges or "")
+  itemCooldown(b)
+end
+
+local function itemButton(n)
+  local b = itemBtns[n]
+  if b then return b end
+  b = CreateFrame("Button", "QuestListItem" .. n, UIParent, "SecureActionButtonTemplate")
+  b:SetSize(ITEM_SIZE, ITEM_SIZE)
+  b:RegisterForClicks("AnyUp", "AnyDown") -- защищённая кнопка срабатывает по нажатию или отпусканию — как в настройках игры
+  b:SetAttribute("type", "item")
+  b.icon = b:CreateTexture(nil, "ARTWORK")
+  b.icon:SetAllPoints()
+  b:SetPushedTexture("Interface\\Buttons\\UI-Quickslot-Depress")
+  b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+  b.cd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
+  b.cd:SetAllPoints()
+  b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+  b.count:SetPoint("BOTTOMRIGHT", 1, -1)
+  b:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:SetHyperlink(self.link)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- вне досягаемости — значок красный (как на панелях)
+  b:SetScript("OnUpdate", function(self, el)
+    self.t = (self.t or 0) + el
+    if self.t < 0.2 then return end
+    self.t = 0
+    local i = itemIndex(self)
+    local inRange = i and _G.IsQuestLogSpecialItemInRange and _G.IsQuestLogSpecialItemInRange(i)
+    if inRange == 0 then self.icon:SetVertexColor(1, 0.3, 0.3) else self.icon:SetVertexColor(1, 1, 1) end
+  end)
+  itemBtns[n] = b
+  return b
+end
+
+-- поставить кнопки у строк последней отрисовки; в бою — отложить до его конца
+-- (а у стоящих кнопок обновить то, что можно: значок, заряды, перезарядку)
+function placeItems()
+  if inCombat() then
+    itemsDirty = true
+    local byQuest = {}
+    for _, r in ipairs(itemReq) do byQuest[r.id] = r.item end
+    for _, b in ipairs(itemBtns) do
+      if b:IsShown() and byQuest[b.questID] then itemVisual(b, byQuest[b.questID]) end
+    end
+    return
+  end
+  itemsDirty = false
+  local n = 0
+  local view = f and f.sf
+  local vTop, vBottom = view and view:GetTop(), view and view:GetBottom()
+  for _, r in ipairs(itemReq) do
+    local l = r.line
+    local top, bottom, right = l:GetTop(), l:GetBottom(), l:GetRight()
+    -- строка списка вне видимой части (прокрутка) — без кнопки; блок «Фокус» не прокручивается
+    local visible = l:IsVisible() and top and right
+      and (l:GetParent() ~= content or (vTop and top <= vTop + 1 and bottom >= vBottom - 1))
+    if visible then
+      n = n + 1
+      local b, it = itemButton(n), r.item
+      b.questID = r.id
+      b:SetAttribute("item", it.link:match("item:%d+") or it.link)
+      itemVisual(b, it)
+      b:SetScale(f:GetEffectiveScale() / UIParent:GetEffectiveScale())
+      b:SetFrameStrata(f:GetFrameStrata())
+      b:SetFrameLevel(f:GetFrameLevel() + 20)
+      b:ClearAllPoints()
+      b:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", right - l.itemRight, top + 1)
+      b:Show()
+    end
+  end
+  for i = n + 1, #itemBtns do itemBtns[i]:Hide() end
+end
 
 local function getLine()
   used = used + 1
@@ -552,7 +670,8 @@ local function getLine()
 end
 
 -- y — отступ сверху; indent — сдвиг вправо; opts — кнопки справа:
--- star = { on, click } — звёздочка; remove = fn — крестик; pin = { on, click } — галочка «закрепить»
+-- star = { on, click } — звёздочка; remove = fn — крестик; pin = { on, click } — галочка «закрепить»;
+-- item = true — место под кнопку предмета (левее остальных кнопок); reserve — отступ справа (цели рядом с кнопкой)
 local function addLine(y, indent, text, font, color, onClick, opts)
   opts = opts or {}
   local l = getLine()
@@ -562,6 +681,9 @@ local function addLine(y, indent, text, font, color, onClick, opts)
   l:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD + indent, -y)
   local right = (opts.star or opts.remove) and 16 or 0
   if opts.pin then right = right + 17 end
+  l.itemRight = right + 1
+  if opts.item then right = right + ITEM_SIZE + 3 end
+  right = math.max(right, opts.reserve or 0)
   l.text:SetFontObject(font)
   l.text:SetWidth(W - 2 * PAD - indent - right)
   l.text:SetText(text)
@@ -608,7 +730,7 @@ local function grey(s) return s and ("  |cff808080" .. s .. "|r") or "" end
 
 function render()
   if not f then return end
-  if not on() then f:Hide(); return end
+  if not on() then f:Hide(); itemReq = {}; placeItems(); return end
   local headers = scan()
   if not headers then C_Timer.After(0.2, render); return end
   local d = db()
@@ -640,6 +762,7 @@ function render()
 
   for i = 1, used do lines[i]:Hide() end
   used = 0
+  itemReq = {}
 
   -- группы по полю ("place" — зоны, "section" — разделы), в порядке zoneSeq
   local function groups(field, keep)
@@ -694,9 +817,12 @@ function render()
     opts = opts or { star = { on = d.fav[q.id], click = function()
       if d.fav[q.id] then d.fav[q.id], d.pinned[q.id] = nil, nil else d.fav[q.id] = true end
     end } }
+    opts.item = hasItem(q)
+    local y0 = y
     y = addLine(y, indent, levelTag(q) .. q.title .. (suffix or ""), "GameFontNormalSmall", questColor(q),
       function(_, btn) if btn == "RightButton" then questMenu(q, sib) else openQuest(q.id) end end, opts)
     local l = lines[used]
+    if opts.item then itemReq[#itemReq + 1] = { line = l, item = q.item, id = q.id } end
     -- как в стандартном трекере: «?» — выполнено, сдать; три точки — в работе; светлое кольцо — концентрация
     local focused = isFocused(q.id)
     local ok = setAtlasOr(l.menuBtn.ring, focused and POI_RING_FOCUSED or POI_RING, nil)
@@ -713,13 +839,19 @@ function render()
       updateVoice(l.voice)
       l.voice:Show()
     end
+    -- кнопка предмета выше строки названия: цели рядом с ней — уже, а задание — не ниже кнопки
+    local band = opts.item and { reserve = l.itemRight + ITEM_SIZE + 3 } or nil
+    local function sub(yy, text, color)
+      return addLine(yy, indent + 10, text, "GameFontHighlightSmall", color, nil, band and yy < y0 + ITEM_SIZE and band or nil)
+    end
     if q.done then
-      return addLine(y, indent + 10, "Выполнено — сдать", "GameFontHighlightSmall", { 0.4, 0.9, 0.4 })
+      y = sub(y, "Выполнено — сдать", { 0.4, 0.9, 0.4 })
+    else
+      for _, o in ipairs(q.obj) do
+        y = sub(y, "- " .. o.text, o.done and { 0.4, 0.9, 0.4 } or { 0.85, 0.85, 0.85 })
+      end
     end
-    for _, o in ipairs(q.obj) do
-      y = addLine(y, indent + 10, "- " .. o.text, "GameFontHighlightSmall",
-        o.done and { 0.4, 0.9, 0.4 } or { 0.85, 0.85, 0.85 })
-    end
+    if band then y = math.max(y, y0 + ITEM_SIZE + 2) end
     return y
   end
 
@@ -1108,7 +1240,26 @@ end
 SLASH_QUESTLIST1 = "/questlist"
 SlashCmdList.QUESTLIST = function(arg)
   local cmd, val = (arg or ""):lower():match("^%s*(%S*)%s*(%S*)")
-  if cmd == "size" then
+  if cmd == "probe" then
+    -- временно: что клиент знает о том, можно ли сейчас применить предмет задания
+    local G = _G
+    local usable = (G.C_Item and G.C_Item.IsUsableItem) or G.IsUsableItem
+    local dist = CQ.GetDistanceSqToQuest
+    msg(("API: InRange %s, IsUsableItem %s, GetDistanceSqToQuest %s"):format(tostring(G.IsQuestLogSpecialItemInRange ~= nil),
+      tostring(usable ~= nil), tostring(dist ~= nil)))
+    for _, q in ipairs(allQuests) do
+      if q.item then
+        local i, itemID = q.item.index, tonumber(q.item.link:match("item:(%d+)"))
+        local r = G.IsQuestLogSpecialItemInRange and G.IsQuestLogSpecialItemInRange(i)
+        local u, noMana
+        if usable and itemID then u, noMana = usable(itemID) end
+        local dsq, onCont
+        if dist then dsq, onCont = dist(q.id) end
+        msg(("%s: в радиусе %s, можно применить %s/%s, до задания %s (материк %s)"):format(q.title, tostring(r),
+          tostring(u), tostring(noMana), dsq and ("%.0f м"):format(math.sqrt(dsq)) or "nil", tostring(onCont)))
+      end
+    end
+  elseif cmd == "size" then
     local p = tonumber(val)
     if p and f then setScale(p / 100); render() end
     msg(("размер списка: %d%%. Поменять: /questlist size 70..200 или Ctrl+колесо над списком."):format(
@@ -1125,8 +1276,16 @@ ev:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 pcall(ev.RegisterEvent, ev, "SUPER_TRACKING_CHANGED") -- концентрацию сменили на карте
 ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:RegisterEvent("QUEST_ACCEPTED")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED") -- конец боя: кнопки предметов — на место
+ev:RegisterEvent("BAG_UPDATE_COOLDOWN")
+ev:RegisterEvent("UI_SCALE_CHANGED")      -- масштаб интерфейса или размер окна —
+ev:RegisterEvent("DISPLAY_SIZE_CHANGED")  -- кнопки предметов заново к строкам
 ev:SetScript("OnEvent", function(_, event, a1, a2)
   if event == "PLAYER_LOGIN" then build()
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    if f and itemsDirty then placeItems() end
+  elseif event == "BAG_UPDATE_COOLDOWN" then
+    for _, b in ipairs(itemBtns) do if b:IsShown() then itemCooldown(b) end end
   elseif event == "QUEST_ACCEPTED" then
     -- как в стандартном списке: фокус на только что взятое задание (классика: индекс, id; новый клиент: id)
     local id = a2 or a1
