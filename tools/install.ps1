@@ -11,11 +11,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo  = Split-Path -Parent $PSScriptRoot
-$files = @('QuestList.toc', 'QuestList.lua')
+$files = @('QuestList.toc', 'QuestList.lua', 'Plates.lua')
 
 $exe = Join-Path $PSScriptRoot 'bin\luacheck.exe'
 if (-not (Test-Path $exe)) { & (Join-Path $PSScriptRoot 'setup.ps1') }
-& $exe (Join-Path $repo 'QuestList.lua') --config (Join-Path $repo '.luacheckrc') --no-cache
+& $exe (Join-Path $repo 'QuestList.lua') (Join-Path $repo 'Plates.lua') --config (Join-Path $repo '.luacheckrc') --no-cache
 if ($LASTEXITCODE -ne 0) { throw 'luacheck нашёл проблемы — установка отменена.' }
 
 if ($GameDir -and (Test-Path (Join-Path $GameDir 'Wow.exe'))) {

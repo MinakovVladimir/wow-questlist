@@ -14,6 +14,7 @@
 -- Прокрутка — колесо, размер — Ctrl+колесо или /questlist size 120. Перетащить — Shift + ЛКМ.
 -- Включить/выключить (вернуть стандартный трекер) — /questlist.
 
+local _, ns = ... -- общее с Plates.lua (значки над мобами)
 local function msg(text) DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99QuestList:|r " .. text) end
 local W, PAD, HEAD, TOOL_Y, LINE_GAP = 300, 6, 44, 20, 1 -- шапка: заголовок + строка кнопок
 local CQ = _G.C_QuestLog or {}
@@ -49,6 +50,7 @@ local function db()
   d.tab = d.tab or "all"
   return d
 end
+ns.db = db
 
 local function on() return not db().off end
 
@@ -1215,6 +1217,13 @@ local function build()
       items[#items + 1] = { (d.noFocusBlock and "[  ] " or "[x] ") .. "Выделять задание в фокусе (под вкладками)",
         function() d.noFocusBlock = not d.noFocusBlock or nil end }
     end
+    if ns.platesSupported and ns.platesSupported() then
+      local by = ns.platesByOthers() and " — сейчас рисует CatQuest/Questie" or ""
+      items[#items + 1] = { (d.noPlates and "[  ] " or "[x] ") .. "Значки над мобами по заданиям" .. by, function()
+        d.noPlates = not d.noPlates or nil
+        ns.platesRescan()
+      end }
+    end
     showMenu(items)
   end)
 
@@ -1240,7 +1249,14 @@ end
 SLASH_QUESTLIST1 = "/questlist"
 SlashCmdList.QUESTLIST = function(arg)
   local cmd, val = (arg or ""):lower():match("^%s*(%S*)%s*(%S*)")
-  if cmd == "probe" then
+  if cmd == "plates" then
+    -- значки над мобами — и при выключенном списке
+    local d = db()
+    d.noPlates = not d.noPlates or nil
+    if ns.platesRescan then ns.platesRescan() end
+    msg(d.noPlates and "значки над мобами выключены." or ("значки над мобами включены (меч — убить, мешочек — добыть)"
+      .. (ns.platesByOthers and ns.platesByOthers() and "; сейчас их рисует CatQuest Codex или Questie — наши не показываются." or ".")))
+  elseif cmd == "probe" then
     -- временно: что клиент знает о том, можно ли сейчас применить предмет задания
     local G = _G
     local usable = (G.C_Item and G.C_Item.IsUsableItem) or G.IsUsableItem
