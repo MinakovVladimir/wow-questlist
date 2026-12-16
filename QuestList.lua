@@ -1242,6 +1242,7 @@ local function toggle()
   d.off = not d.off or nil
   suppressDefault()
   render()
+  if ns.settingsRefresh then ns.settingsRefresh() end
   msg(d.off and "выключен, стандартный трекер вернулся. Включить: /questlist" or "включён.")
 end
 
@@ -1252,18 +1253,21 @@ ns.apply = function(what)
   render()
 end
 ns.focusSupported = focusSupported
+-- выбор «зоны по метке / по месту выдачи» имеет смысл, только если есть карта и задания на ней (как в меню по ПКМ)
+ns.zonesSupported = function() return next(loadMaps()) ~= nil and CQ.GetQuestsOnMap ~= nil end
 
 -- /questlist — выключить/включить; /questlist size 120 — размер в процентах (как Ctrl+колесо над списком)
 SLASH_QUESTLIST1 = "/questlist"
 SlashCmdList.QUESTLIST = function(arg)
   local cmd, val = (arg or ""):lower():match("^%s*(%S*)%s*(%S*)")
   if cmd == "config" or cmd == "options" then
-    if ns.openSettings then ns.openSettings() else msg("страница настроек недоступна в этом клиенте.") end
+    if not (ns.openSettings and ns.openSettings()) then msg("страница настроек недоступна в этом клиенте.") end
   elseif cmd == "plates" then
     -- значки над мобами — и при выключенном списке
     local d = db()
     d.noPlates = not d.noPlates or nil
     if ns.platesRescan then ns.platesRescan() end
+    if ns.settingsRefresh then ns.settingsRefresh() end
     msg(d.noPlates and "значки над мобами выключены." or ("значки над мобами включены (меч — убить, мешочек — добыть)"
       .. (ns.platesByOthers and ns.platesByOthers() and "; сейчас их рисует CatQuest Codex или Questie — наши не показываются." or ".")))
   elseif cmd == "probe" then

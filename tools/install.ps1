@@ -11,11 +11,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo  = Split-Path -Parent $PSScriptRoot
-$files = @('QuestList.toc', 'QuestList.lua', 'Plates.lua')
+# файлы аддона — из .toc (строки без ## и не пустые): новый файл в .toc сам попадает в проверку, установку и архив
+$toc   = Join-Path $repo 'QuestList.toc'
+$lua   = @(Get-Content -Encoding UTF8 $toc | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+foreach ($f in $lua) { if (-not (Test-Path (Join-Path $repo $f))) { throw "В QuestList.toc указан $f, а файла нет." } }
+$files = @('QuestList.toc') + $lua
 
 $exe = Join-Path $PSScriptRoot 'bin\luacheck.exe'
 if (-not (Test-Path $exe)) { & (Join-Path $PSScriptRoot 'setup.ps1') }
-& $exe (Join-Path $repo 'QuestList.lua') (Join-Path $repo 'Plates.lua') --config (Join-Path $repo '.luacheckrc') --no-cache
+& $exe ($lua | Where-Object { $_ -like '*.lua' } | ForEach-Object { Join-Path $repo $_ }) --config (Join-Path $repo '.luacheckrc') --no-cache
 if ($LASTEXITCODE -ne 0) { throw 'luacheck нашёл проблемы — установка отменена.' }
 
 if ($GameDir -and (Test-Path (Join-Path $GameDir 'Wow.exe'))) {

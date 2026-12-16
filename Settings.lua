@@ -9,8 +9,9 @@ local OPTIONS = {
   { key = "off", inverted = true, apply = "list", label = "Показывать список заданий",
     tip = "Список всех заданий по зонам вместо стандартного трекера.\nВыключен — вернётся стандартный трекер." },
   { key = "noPlates", inverted = true, plates = true, label = "Значки над мобами по заданиям",
-    tip = "Над табличкой моба: меч — убить, мешочек — добыть предмет.\nТолько в открытом мире и при включённых табличках (V).\nРаботает и при выключенном списке." },
-  { key = "byGiver", apply = "zones", label = "Зоны по месту выдачи (как в журнале)",
+    tip = "Над табличкой моба: меч — убить, мешочек — добыть предмет.\nВ открытом мире и в подземельях на пятерых (не в рейдах, на полях боя и аренах),"
+      .. "\nпри включённых табличках (V). Работает и при выключенном списке." },
+  { key = "byGiver", zones = true, apply = "zones", label = "Зоны по месту выдачи (как в журнале)",
     tip = "Выключено — по метке на карте (где задание выполнять)." },
   { key = "noFocusNew", inverted = true, focus = true, label = "Фокус на только что взятом задании" },
   { key = "noFocusBlock", inverted = true, focus = true, label = "Выделять задание в фокусе (под вкладками)",
@@ -71,6 +72,7 @@ local function build()
       cb:SetChecked(checked(o))
       local unavailable = (o.plates and ns.platesSupported and not ns.platesSupported())
         or (o.focus and ns.focusSupported and not ns.focusSupported())
+        or (o.zones and ns.zonesSupported and not ns.zonesSupported())
       cb:SetEnabled(not unavailable)
       cb.text:SetTextColor(unavailable and 0.5 or 1, unavailable and 0.5 or 1, unavailable and 0.5 or 1)
     end
@@ -78,7 +80,10 @@ local function build()
     note:SetText(by and "Значки над мобами сейчас рисует CatQuest Codex или Questie — наши не показываются." or "")
   end
   panel:SetScript("OnShow", refresh) -- меню по ПКМ тоже меняет поля: читаем заново при открытии
+  -- /questlist и /questlist plates при открытой странице
+  ns.settingsRefresh = function() if panel:IsVisible() then refresh() end end
   refresh()
+  panel:Hide() -- скрыта до открытия: первое открытие точно вызовет OnShow
   return panel
 end
 
@@ -95,7 +100,10 @@ ev:SetScript("OnEvent", function(self)
   if not ok then category = nil end
 end)
 
+-- открыть страницу; false — страницы нет (нет API или регистрация не удалась)
 ns.openSettings = function()
   local S = _G.Settings
-  if category and S and S.OpenToCategory then S.OpenToCategory(category:GetID()) end
+  if not (category and S and S.OpenToCategory) then return false end
+  S.OpenToCategory(category:GetID())
+  return true
 end

@@ -2,7 +2,7 @@
 ## Title: QuestList
 ## Notes: Список всех заданий по зонам вместо стандартного трекера: вкладки, избранное, фокус, свой порядок. /questlist
 ## Author: MinakovVladimir
-## Version: 1.6
+## Version: 1.7
 ## SavedVariablesPerCharacter: QuestListDB
 
 QuestList.lua

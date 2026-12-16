@@ -6,5 +6,5 @@ exclude_files = { "tools/bin/**" }
 globals = { "QuestListDB", "SLASH_QUESTLIST1", SlashCmdList = { other_fields = true } }
 read_globals = {
   "CreateFrame", "C_Timer", "DEFAULT_CHAT_FRAME", "UIParent", "GameTooltip", "GetTime",
-  "GetCursorPosition", "IsShiftKeyDown", "IsControlKeyDown", "GetRealZoneText", "tinsert", "wipe", "Settings",
+  "GetCursorPosition", "IsShiftKeyDown", "IsControlKeyDown", "GetRealZoneText", "tinsert", "wipe",
 }
