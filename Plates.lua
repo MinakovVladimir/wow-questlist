@@ -6,7 +6,7 @@
 -- monster — убить, item/object — добыть), не нашлась — по слову «убит».
 -- Тот же приём, что у CatQuest Codex (значки на табличках); код свой.
 -- Правила:
---   * только в открытом мире: в подземельях и на полях боя — нет;
+--   * в открытом мире и в подземельях на пятерых; в рейдах, на полях боя и аренах — нет;
 --   * не над игроками, дружественными, мёртвыми; запретные (forbidden) таблички не трогаем;
 --   * любое скрытое значение (issecretvalue) — молчим;
 --   * таблички игры только читаем: значок — наш кадр, его родитель — табличка (едет и прячется вместе с ней);
@@ -65,10 +65,13 @@ local function othersDraw()
   return false
 end
 
-local function inInstance()
-  local inside = ask(_G.IsInInstance)
-  if inside == nil and _G.IsInInstance then return true end -- не знаем — молчим
-  return inside and true or false
+-- молчим в рейдах, на полях боя и аренах; в открытом мире и в подземельях на пятерых — рисуем
+local QUIET = { raid = true, pvp = true, arena = true }
+local function inQuietPlace()
+  if not _G.IsInInstance then return false end
+  local ok, inside, kind = pcall(_G.IsInInstance)
+  if not ok or secret(inside) or secret(kind) then return true end -- не знаем — молчим
+  return inside and (kind == nil or QUIET[kind] or false) or false
 end
 
 local function supported()
@@ -78,7 +81,7 @@ end
 local function optionOn() return not (ns.db and ns.db().noPlates) end
 
 local function active()
-  return optionOn() and supported() and not inInstance() and not othersDraw()
+  return optionOn() and supported() and not inQuietPlace() and not othersDraw()
 end
 
 -------------------------------------------------------------------------------
