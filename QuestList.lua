@@ -1245,11 +1245,21 @@ local function toggle()
   msg(d.off and "выключен, стандартный трекер вернулся. Включить: /questlist" or "включён.")
 end
 
+-- для страницы настроек (Settings.lua): применить изменённые флаги без перезагрузки
+ns.apply = function(what)
+  if what == "list" then suppressDefault() end
+  if what == "zones" then targetsAt = -10 end
+  render()
+end
+ns.focusSupported = focusSupported
+
 -- /questlist — выключить/включить; /questlist size 120 — размер в процентах (как Ctrl+колесо над списком)
 SLASH_QUESTLIST1 = "/questlist"
 SlashCmdList.QUESTLIST = function(arg)
   local cmd, val = (arg or ""):lower():match("^%s*(%S*)%s*(%S*)")
-  if cmd == "plates" then
+  if cmd == "config" or cmd == "options" then
+    if ns.openSettings then ns.openSettings() else msg("страница настроек недоступна в этом клиенте.") end
+  elseif cmd == "plates" then
     -- значки над мобами — и при выключенном списке
     local d = db()
     d.noPlates = not d.noPlates or nil
