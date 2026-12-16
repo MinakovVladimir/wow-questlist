@@ -7,3 +7,4 @@
 
 QuestList.lua
 Plates.lua
+Settings.lua
